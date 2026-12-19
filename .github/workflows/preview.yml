@@ -1,0 +1,76 @@
+name: Build redesign preview
+
+# Builds the `redesign` branch of UW-ASIC/landing and publishes it to this repo's GitHub Pages site.
+# Checks for new commits every 15 minutes and only rebuilds when the branch has moved.
+# Run it by hand from the Actions tab to rebuild right away.
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: UW-ASIC/landing
+  SOURCE_BRANCH: redesign
+  HUGO_VERSION: '0.172.3'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: pages
+        uses: actions/configure-pages@v5
+      - id: check
+        run: |
+          sha=$(git ls-remote "https://github.com/$SOURCE_REPO" "refs/heads/$SOURCE_BRANCH" | cut -f1)
+          live=$(curl -fsSL "${{ steps.pages.outputs.base_url }}/build.txt" 2>/dev/null || true)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" != "schedule" ] || [ "$sha" != "$live" ]; then build=true; else build=false; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "redesign is at $sha, preview is at ${live:-nothing}; build=$build"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ needs.check.outputs.sha }}
+          fetch-depth: 0
+      - uses: peaceiris/actions-hugo@v3
+        with:
+          hugo-version: ${{ env.HUGO_VERSION }}
+      - id: pages
+        uses: actions/configure-pages@v5
+      - run: |
+          hugo --gc --minify --baseURL "${{ steps.pages.outputs.base_url }}/"
+          echo "${{ needs.check.outputs.sha }}" > public/build.txt
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
